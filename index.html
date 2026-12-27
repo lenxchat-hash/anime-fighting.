@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>ANIME FIGHTING</title>
+<style>
+body{margin:0;overflow:hidden;font-family:sans-serif;background:#1b1140;color:#fff;touch-action:none}
+#login{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;background:#1b1140;overflow:auto;touch-action:pan-y}
+h1{font:italic 900 42px sans-serif;color:#ffd23f;text-shadow:4px 4px #e63973;direction:ltr}
+#hud{position:fixed;top:12px;right:12px;font-size:18px}
+button{position:fixed;bottom:24px;width:64px;height:64px;border-radius:50%;border:0;background:#fff3;color:#fff;font-size:22px;display:none}
+canvas{position:fixed;inset:0;display:block}
+#rotate{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:#1b1140;font-size:24px;z-index:9}
+@media (orientation:portrait) and (pointer:coarse){body.playing #rotate{display:flex}}
+#hud{top:calc(12px + env(safe-area-inset-top));right:calc(12px + env(safe-area-inset-right))}
+button{margin:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);user-select:none}
+#login{justify-content:safe center;gap:12px}
+h1{margin:0}
+#form{display:none;grid-template-columns:1fr 1fr;gap:8px;width:min(440px,90vw)}
+#form input,#form button,#tap{position:static;display:block;width:100%;height:auto;margin:0;box-sizing:border-box;padding:10px;border-radius:8px;border:0;font-size:16px}
+#form input{background:#fff;color:#111}
+#form button{grid-column:1/-1;background:#e63973}
+#form #swap{background:none;text-decoration:underline;padding:4px}
+#tap{width:auto;background:#ffd23f;color:#111}
+.signin .reg{display:none!important}
+#msg{margin:0}
+</style></head><body>
+<div id="login"><h1>ANIME FIGHTING</h1><button id="tap">اضغط للبدء</button>
+<form id="form" class="signin">
+<input class="reg" name="name" placeholder="اسمك" maxlength="16">
+<input name="user" placeholder="اسم المستخدم" autocomplete="username" autocapitalize="off">
+<input name="pass" type="password" placeholder="الباسورد (8 على الأقل)" autocomplete="current-password">
+<input class="reg" name="confirm" type="password" placeholder="تأكيد الباسورد">
+<button id="go">دخول</button><button type="button" id="swap">معنديش حساب، اعمل حساب</button>
+<div id="gbtn" style="grid-column:1/-1;justify-self:center"></div>
+</form><p id="msg"></p></div>
+<div id="hud"></div><div id="rotate">📱 لف الموبايل بالعرض</div>
+<button data-k="w" style="left:88px;bottom:96px">▲</button><button data-k="s" style="left:88px">▼</button>
+<button data-k="a" style="left:16px">◀</button><button data-k="d" style="left:160px">▶</button>
+<button id="hit" style="right:24px;background:#e63973">👊</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://accounts.google.com/gsi/client" async onload="googleBtn()"></script>
+<script>
+const $ = s => document.querySelector(s), keys = {}, others = new Map();
+let socket, me, scene, camera, renderer;
+
+const form = $('#form'), say = t => $('#msg').textContent = t;
+$('#tap').onclick = () => { $('#tap').style.display = 'none'; form.style.display = 'grid'; goLandscape(); };
+$('#swap').onclick = () => {
+  const isIn = form.classList.toggle('signin');
+  $('#go').textContent = isIn ? 'دخول' : 'اعمل الحساب';
+  $('#swap').textContent = isIn ? 'معنديش حساب، اعمل حساب' : 'عندي حساب';
+  say('');
+};
+form.onsubmit = async e => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(form)), isNew = !form.classList.contains('signin');
+  if (isNew && data.pass !== data.confirm) return say('الباسورد والتأكيد مش زي بعض');
+  try {
+    const r = await fetch(isNew ? '/register' : '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    const out = await r.json();
+    if (out.token) join({ token: out.token }); else say(out.error);
+  } catch { say('السيرفر مش شغال. افتح اللعبة من رابط السيرفر مش من الملف'); }
+};
+async function googleBtn() {
+  const { clientId } = await (await fetch('/config')).json();
+  if (!clientId) return;
+  google.accounts.id.initialize({ client_id: clientId, callback: r => join({ google: r.credential }) });
+  google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_blue', size: 'large' });
+}
+function join(auth) {
+  socket?.disconnect();
+  socket = io({ auth });
+  socket.on('connect_error', e => $('#msg').textContent = e.message);
+  socket.on('full', () => $('#msg').textContent = 'السيرفر مليان (15/15)، جرب بعد شوية');
+  socket.on('state', update);
+}
+function box(w, h, d, color, x, y, z, parent) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+  m.position.set(x, y, z); parent.add(m); return m;
+}
+function label(text) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d'); g.font = 'bold 32px sans-serif'; g.textAlign = 'center';
+  g.fillStyle = '#fff'; g.fillText(text, 128, 44);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c) }));
+  s.scale.set(4, 1, 1); return s;
+}
+function fighter(p) {
+  const g = new THREE.Group();
+  box(1, 1.2, .6, 0xe63973, 0, 1.4, 0, g);
+  box(.7, .7, .7, 0xffcc99, 0, 2.35, 0, g);
+  box(.8, .35, .8, 0xffd23f, 0, 2.85, 0, g);
+  box(.35, .8, .4, 0x222244, -.25, .4, 0, g); box(.35, .8, .4, 0x222244, .25, .4, 0, g);
+  const tag = label(p.name); tag.position.y = 3.6; g.add(tag);
+  scene.add(g); return g;
+}
+function world() {
+  scene = new THREE.Scene(); scene.background = new THREE.Color(0x87ceeb);
+  camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, .1, 500);
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); document.body.prepend(renderer.domElement);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x445544, 1));
+  box(200, 1, 200, 0x57a05a, 0, -.5, 0, scene);
+  box(30, .1, 30, 0xc0c4cc, 0, .05, 0, scene);
+  for (let i = 0; i < 40; i++) {
+    const a = i / 40 * Math.PI * 2, r = 40 + (i % 4) * 14, h = 5 + (i % 5) * 3;
+    box(7, h, 7, [0xf4a261, 0x2a9d8f, 0x6d5acf][i % 3], Math.cos(a) * r, h / 2, Math.sin(a) * r, scene);
+  }
+  document.body.classList.add('playing'); fit();
+  addEventListener('resize', fit); visualViewport?.addEventListener('resize', fit);
+  addEventListener('pointerup', goLandscape);
+  document.querySelectorAll('button').forEach(b => b.style.display = 'block');
+  loop();
+}
+function fit() {
+  const w = visualViewport?.width || innerWidth, h = visualViewport?.height || innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h);
+}
+async function goLandscape() {
+  if (!matchMedia('(pointer:coarse)').matches || document.fullscreenElement) return;
+  try {
+    await document.documentElement.requestFullscreen();
+    await screen.orientation.lock('landscape');
+  } catch {} // آيفون مش بيدعم القفل: بتظهر رسالة "لف الموبايل"
+}
+function update(list) {
+  if (!scene) { $('#login').style.display = 'none'; world(); }
+  const ids = new Set(list.map(p => p.id));
+  for (const p of list) {
+    let o = others.get(p.id);
+    if (!o) others.set(p.id, o = fighter(p));
+    if (p.id === socket.id) {
+      // صحح مكاني لو السيرفر رجعني (موت أو هاك)
+      if (!me || Math.hypot(me.x - p.x, me.z - p.z) > 5) me = { x: p.x, z: p.z, r: p.r };
+      $('#hud').textContent = `❤ ${p.hp}   👥 ${list.length}/15`;
+    } else { o.position.set(p.x, 0, p.z); o.rotation.y = p.r; }
+  }
+  for (const [id, o] of others) if (!ids.has(id)) { scene.remove(o); others.delete(id); }
+}
+let prev = 0, sent = 0;
+function loop(t = 0) {
+  requestAnimationFrame(loop);
+  const dt = Math.min((t - prev) / 1000, .05); prev = t;
+  if (me) {
+    const x = (keys.d || 0) - (keys.a || 0), z = (keys.s || 0) - (keys.w || 0);
+    if (x || z) { const n = Math.hypot(x, z); me.x += x / n * 12 * dt; me.z += z / n * 12 * dt; me.r = Math.atan2(x, z); }
+    const o = others.get(socket.id);
+    if (o) { o.position.set(me.x, 0, me.z); o.rotation.y = me.r; }
+    camera.position.set(me.x, 10, me.z + 14); camera.lookAt(me.x, 2, me.z);
+    if (t - sent > 50) { socket.emit('move', me); sent = t; }
+  }
+  renderer.render(scene, camera);
+}
+const code = e => ({ KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd' })[e.code];
+addEventListener('keydown', e => { keys[code(e)] = 1; if (e.code === 'Space') socket?.emit('attack'); });
+addEventListener('keyup', e => keys[code(e)] = 0);
+document.querySelectorAll('[data-k]').forEach(b => {
+  b.onpointerdown = () => keys[b.dataset.k] = 1;
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => keys[b.dataset.k] = 0;
+});
+$('#hit').onpointerdown = () => socket.emit('attack');
+</script></body></html>
